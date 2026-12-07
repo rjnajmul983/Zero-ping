@@ -19,7 +19,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      # IMPORTANT: Extract the project BEFORE setup-gradle scans for build files.
       - name: Verify and extract source ZIP
         shell: bash
         run: |
@@ -30,7 +29,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/_build"
           unzip -q "$ZIP_PATH" -d "$GITHUB_WORKSPACE/_build"
           PROJECT_DIR="$GITHUB_WORKSPACE/_build/zero-ping-android"
-          test -f "$PROJECT_DIR/settings.gradle.kts" || { echo "settings.gradle.kts not found. Check ZIP folder structure."; find "$GITHUB_WORKSPACE/_build" -maxdepth 3 -type f | head -80; exit 1; }
+          test -f "$PROJECT_DIR/settings.gradle.kts" || { echo "settings.gradle.kts not found. Check ZIP folder structure."; find "$GITHUB_WORKSPACE/_build" -maxdepth 4 -type f | head -100; exit 1; }
           test -f "$PROJECT_DIR/build.gradle.kts"
           test -f "$PROJECT_DIR/app/build.gradle.kts"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
@@ -42,26 +41,35 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # This project intentionally has no Gradle Wrapper; install the pinned Gradle version.
       - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.6.0"
           cache-provider: basic
 
+      # v4 avoids requesting Google's retired SDK "tools" package.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+          accept-android-sdk-licenses: "true"
+          log-accepted-android-sdk-licenses: "false"
 
-      - name: Accept Android SDK licenses
+      - name: Install required Android SDK packages
         shell: bash
-        run: yes | sdkmanager --licenses >/dev/null || true
-
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+        run: |
+          set -euo pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-37" \
+            "build-tools;36.0.0"
 
       - name: Verify build environment
+        shell: bash
         run: |
+          set -euo pipefail
+          java -version
           gradle --version
+          sdkmanager --sdk_root="$ANDROID_HOME" --list_installed
           test -f "$PROJECT_DIR/settings.gradle.kts"
           echo "Building project at: $PROJECT_DIR"
 
