@@ -1,18 +1,13 @@
 name: ZERO PING - Build APK from ZIP
 
 on:
-  push:
-    branches: [main, master]
-    paths:
-      - "ZERO-PING-v0.1-source.zip"
-      - ".github/workflows/android-build.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: zero-ping-android-build-${{ github.ref }}
+  group: zero-ping-build
   cancel-in-progress: true
 
 jobs:
@@ -23,42 +18,72 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Verify and extract source ZIP
         shell: bash
         run: |
           set -euo pipefail
           ZIP_PATH="$GITHUB_WORKSPACE/ZERO-PING-v0.1-source.zip"
-          test -f "$ZIP_PATH" || { echo "::error::ZERO-PING-v0.1-source.zip not found in repository root."; exit 1; }
+          if [[ ! -f "$ZIP_PATH" ]]; then
+            echo "::error::Upload ZERO-PING-v0.1-source.zip to the repository root."
+            exit 1
+          fi
+
           unzip -t "$ZIP_PATH"
           mkdir -p "$GITHUB_WORKSPACE/_build"
           unzip -q "$ZIP_PATH" -d "$GITHUB_WORKSPACE/_build"
+
           PROJECT_DIR="$GITHUB_WORKSPACE/_build/zero-ping-android"
-          for required in settings.gradle.kts build.gradle.kts gradle/libs.versions.toml app/build.gradle.kts app/src/main/AndroidManifest.xml; do
+          for required in \
+            settings.gradle.kts \
+            build.gradle.kts \
+            gradle/libs.versions.toml \
+            app/build.gradle.kts \
+            app/src/main/AndroidManifest.xml; do
             if [[ ! -f "$PROJECT_DIR/$required" ]]; then
-              echo "::error::Missing project file: $required"
+              echo "::error::Missing source file: $required"
               find "$GITHUB_WORKSPACE/_build" -maxdepth 5 -type f | sort | head -150
               exit 1
             fi
           done
-          grep -q 'compileSdk = 36' "$PROJECT_DIR/app/build.gradle.kts" || { echo "::error::Expected compileSdk = 36. Upload the corrected ZIP."; exit 1; }
-          ! grep -q 'compileSdk = 37' "$PROJECT_DIR/app/build.gradle.kts" || { echo "::error::Stale ZIP still requests compileSdk 37."; exit 1; }
-          grep -q 'composeBom = "2026.06.01"' "$PROJECT_DIR/gradle/libs.versions.toml" || { echo "::error::Unexpected Compose BOM; expected 2026.06.01."; exit 1; }
-          grep -q 'lifecycle = "2.10.0"' "$PROJECT_DIR/gradle/libs.versions.toml" || { echo "::error::Unexpected Lifecycle version; expected 2.10.0."; exit 1; }
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Source ZIP extracted and compatibility-checked."
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
+          CATALOG="$PROJECT_DIR/gradle/libs.versions.toml"
+          grep -Fq 'agp = "8.13.2"' "$CATALOG" || {
+            echo "::error::Source ZIP is not the v5 toolchain. Expected AGP 8.13.2."
+            exit 1
+          }
+          grep -Fq 'kotlin = "2.4.21"' "$CATALOG" || {
+            echo "::error::Source ZIP is not the v5 toolchain. Expected Kotlin 2.4.21."
+            exit 1
+          }
+          grep -Fq 'kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }' "$CATALOG" || {
+            echo "::error::Kotlin Android plugin alias is missing."
+            exit 1
+          }
+          grep -Fq 'kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }' "$CATALOG" || {
+            echo "::error::Compose compiler plugin alias is missing."
+            exit 1
+          }
+          grep -Fq 'compileSdk = 36' "$PROJECT_DIR/app/build.gradle.kts" || {
+            echo "::error::Expected compileSdk 36."
+            exit 1
+          }
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Source ZIP validated and extracted."
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "17"
+          cache: gradle
 
-      - name: Set up Gradle 9.6.0
-        uses: gradle/actions/setup-gradle@v6
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "9.6.0"
+          gradle-version: "8.13"
           cache-provider: basic
 
       - name: Set up Android SDK
@@ -72,49 +97,50 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "Installing stable Android SDK API 36."
           for attempt in 1 2 3; do
-            if sdkmanager --sdk_root="$ANDROID_HOME" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"; then
+            if sdkmanager --sdk_root="$ANDROID_HOME" --install \
+              "platforms;android-36" \
+              "build-tools;36.0.0" \
+              "platform-tools"; then
               break
             fi
             if [[ "$attempt" -eq 3 ]]; then
-              echo "::error::Android SDK package installation failed after 3 attempts."
+              echo "::error::Could not install Android SDK API 36 after 3 attempts."
               exit 1
             fi
-            echo "SDK download failed; retrying in 15 seconds (attempt $attempt/3)."
+            echo "SDK download failed; retrying in 15 seconds."
             sleep 15
           done
+
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
-          echo "Required Android SDK packages are installed."
+          echo "Android SDK API 36 verified."
 
-      - name: Verify build environment
+      - name: Verify toolchain and source versions
         shell: bash
         run: |
           set -euo pipefail
           java -version
           gradle --version
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          test -f "$PROJECT_DIR/settings.gradle.kts"
+          grep -E '^(agp|kotlin|composeBom|activityCompose|lifecycle) =' "$PROJECT_DIR/gradle/libs.versions.toml"
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
 
-      - name: Check Android AAR metadata compatibility
+      - name: Build, test and lint
         shell: bash
         working-directory: _build/zero-ping-android
-        run: gradle --no-daemon :app:checkDebugAarMetadata --stacktrace
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace clean testDebugUnitTest lintDebug assembleDebug
 
-      - name: Run unit tests, lint and build APK
-        shell: bash
-        working-directory: _build/zero-ping-android
-        run: gradle --no-daemon testDebugUnitTest lintDebug assembleDebug --stacktrace
-
-      - name: Verify APK exists
+      - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
           APK="_build/zero-ping-android/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
+          if [[ ! -s "$APK" ]]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
           ls -lh "$APK"
 
       - name: Upload debug APK
@@ -125,7 +151,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload diagnostic reports if build fails
+      - name: Upload build reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
